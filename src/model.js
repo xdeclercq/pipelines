@@ -8,11 +8,15 @@
 //   prod         web release (environment "prod")
 //   androidProd  Android release (environment "android-prod")
 //
+// For an application whose Android part is optional (androidOptional), each stage after the commit
+// has its own button: the web alone (input android off, run named "… (web only)"), or the web and
+// Android (the web skipped where it already runs that version).
+//
 // A stage's state: success, failure, cancelled, running, waiting or none; with its start and end
 // (ISO dates; no end while it runs) when known: those of the jobs that did it, so that Android
 // counts the build of the APKs and not only their publication, which is all its deployment covers.
 
-import { WORKFLOWS, RECENT } from './config.js';
+import { WORKFLOWS, RECENT, WEB_ONLY, androidOptional } from './config.js';
 
 export const STAGES = ['commit', 'qa', 'androidQa', 'prod', 'androidProd'];
 
@@ -28,10 +32,15 @@ const STAGE_WORKFLOW = {
 };
 const STAGE_JOBS = { qa: 'deploy', androidQa: 'android', prod: 'deploy', androidProd: 'android' };
 const fileOf = (run) => (run.path ?? '').split('/').pop();
-// The last stage each of those workflows reaches: where its failure shows when it left no
-// deployment saying more (refused at the start, or the APK build failed).
-const LAST_STAGE = (app, file) =>
-  file === WORKFLOWS.deployQa.file ? (app.android ? 'androidQa' : 'qa') : app.android ? 'androidProd' : 'prod';
+const webOnly = (run) => (run.display_title ?? run.name ?? '').endsWith(WEB_ONLY);
+// The stages a run of those workflows goes through: the web, then Android unless started without
+// it. Its failure shows on the last one when it left no deployment saying more (refused at the
+// start, or the APK build failed).
+function runStages(app, run) {
+  const qa = fileOf(run) === WORKFLOWS.deployQa.file;
+  const web = qa ? 'qa' : 'prod';
+  return app.android && !webOnly(run) ? [web, qa ? 'androidQa' : 'androidProd'] : [web];
+}
 
 // State of a workflow run or job (same fields).
 export function runState(run) {
@@ -73,12 +82,16 @@ const busy = (s) => s === 'running' || s === 'waiting';
 // The stages each button starts. It shows in the first one not reached yet, or that failed (to try
 // again), never over a stage that went well: a version already deployed is not offered again
 // (going back to it: Actions → the workflow → Run workflow). rerun: the failed jobs of Deliver run
-// again, in place of the commit stage that failed.
-const ACTION_STAGES = (app) => ({
-  rerun: ['commit'],
-  deployQa: app.android ? ['qa', 'androidQa'] : ['qa'],
-  promote: app.android ? ['prod', 'androidProd'] : ['prod'],
-});
+// again, in place of the commit stage that failed. When Android is optional, deployQa and promote
+// do the web alone, deployQaAndroid and promoteAndroid the web and Android.
+const ACTION_STAGES = (app) =>
+  androidOptional(app)
+    ? { rerun: ['commit'], deployQa: ['qa'], deployQaAndroid: ['androidQa'], promote: ['prod'], promoteAndroid: ['androidProd'] }
+    : {
+        rerun: ['commit'],
+        deployQa: app.android ? ['qa', 'androidQa'] : ['qa'],
+        promote: app.android ? ['prod', 'androidProd'] : ['prod'],
+      };
 const OPEN = ['none', 'failure', 'cancelled'];
 
 function combine(states) {
@@ -156,8 +169,8 @@ function runningStage(run, name, jobs) {
 }
 
 // The newest of what happened to a version in a stage: its deployments, the runs started by hand
-// for it (named after its sha) while they run, or that failed if it is their last stage, and, for
-// qa, the deploy job of Deliver.
+// for it (named after its sha) that go through that stage, while they run, or that failed if it is
+// their last stage, and, for qa, the deploy job of Deliver.
 function stage(app, name, sha, data, deliverJob) {
   const events = [];
   for (const d of deploymentsOf(data.deployments[STAGE_ENV[name]], sha)) {
@@ -178,11 +191,13 @@ function stage(app, name, sha, data, deliverJob) {
   }
   for (const r of data.dispatchRuns ?? []) {
     if (fileOf(r) !== STAGE_WORKFLOW[name] || !(r.display_title ?? '').includes(sha)) continue;
+    const covers = runStages(app, r);
+    if (!covers.includes(name)) continue;
     const state = runState(r);
     if (busy(state)) {
       const event = runningStage(r, name, data.dispatchJobs?.[r.id]);
       if (event) events.push(event);
-    } else if ((state === 'failure' || state === 'cancelled') && LAST_STAGE(app, fileOf(r)) === name) {
+    } else if ((state === 'failure' || state === 'cancelled') && covers.at(-1) === name) {
       events.push({ at: time(r.created_at), state, link: r.html_url, start: r.run_started_at ?? r.created_at ?? null, end: r.updated_at ?? null });
     }
   }
@@ -279,7 +294,28 @@ export function pipeline(app, data) {
     // also for the versions deployed before deployments were recorded.
     const accepted = everSucceeded(data.deployments.qa, sha) || runState(deliverQa) === 'success';
     const tested = everSucceeded(data.deployments['android-qa'], sha) || everSucceeded(data.deployments['android-prod'], sha);
-    const inQa = where.qa === sha && (!app.android || where.androidQa === sha);
+    const qaBusy = busy(stages.qa.state) || busy(stages.androidQa.state);
+    const prodBusy = busy(stages.prod.state) || busy(stages.androidProd.state);
+    // Web then APKs: the workflow runs the acceptance tests itself before building the APKs. One
+    // concurrency group per workflow: nothing while either stage it does is going.
+    const toQa = (there, already) =>
+      stages.commit.state !== 'success'
+        ? { enabled: false, reason: "L'étape de commit n'a pas réussi pour cette version." }
+        : qaBusy
+          ? { enabled: false, reason: 'Un déploiement en qa est en cours.' }
+          : there
+            ? { enabled: false, reason: already }
+            : { enabled: true };
+    const toProd = (withAndroid, there, already) =>
+      !accepted
+        ? { enabled: false, reason: "Cette version n'a pas passé les tests d'acceptation en qa." }
+        : withAndroid && !tested
+          ? { enabled: false, reason: "L'APK qa de cette version n'a jamais été envoyé aux testeurs : déployez-la d'abord en qa sur Android." }
+          : there
+            ? { enabled: false, reason: already }
+            : prodBusy
+              ? { enabled: false, reason: 'Une mise en prod est en cours.' }
+              : { enabled: true };
     const actions = {
       // Re-runs the failed jobs of Deliver (tests, image, then its deploy to qa web): only for the
       // newest version, since the deploy that follows would put an older one back in qa.
@@ -289,24 +325,21 @@ export function pipeline(app, data) {
           : !['failure', 'cancelled'].includes(stages.commit.state) || run?.status !== 'completed'
             ? { enabled: false, reason: "L'étape de commit de cette version n'est pas en échec." }
             : { enabled: true, run: run.id },
-      // Web then APKs: the workflow runs the acceptance tests itself before building the APKs.
-      deployQa:
-        stages.commit.state !== 'success'
-          ? { enabled: false, reason: "L'étape de commit n'a pas réussi pour cette version." }
-          : busy(stages.qa.state) || busy(stages.androidQa.state)
-            ? { enabled: false, reason: 'Un déploiement en qa est en cours.' }
-            : inQa
-              ? { enabled: false, reason: app.android ? 'Cette version est déjà en qa, web et Android.' : 'Cette version est déjà en qa.' }
-              : { enabled: true },
-      promote: !accepted
-        ? { enabled: false, reason: "Cette version n'a pas passé les tests d'acceptation en qa." }
-        : app.android && !tested
-          ? { enabled: false, reason: "L'APK qa de cette version n'a jamais été envoyé aux testeurs : déployez-la d'abord en qa." }
-          : where.prod === sha && (!app.android || where.androidProd === sha)
-            ? { enabled: false, reason: 'Cette version est déjà en prod.' }
-            : busy(stages.prod.state) || busy(stages.androidProd.state)
-              ? { enabled: false, reason: 'Une mise en prod est en cours.' }
-              : { enabled: true },
+      ...(androidOptional(app)
+        ? {
+            deployQa: toQa(where.qa === sha, 'Cette version est déjà en qa web.'),
+            deployQaAndroid: toQa(where.androidQa === sha, 'Cette version est déjà en qa sur Android.'),
+            // The web alone needs no Android test; with Android, the web goes too (or stays).
+            promote: toProd(false, where.prod === sha, 'Cette version est déjà en prod web.'),
+            promoteAndroid: toProd(true, where.androidProd === sha, 'Cette version est déjà en prod sur Android.'),
+          }
+        : {
+            deployQa: toQa(
+              where.qa === sha && (!app.android || where.androidQa === sha),
+              app.android ? 'Cette version est déjà en qa, web et Android.' : 'Cette version est déjà en qa.',
+            ),
+            promote: toProd(app.android, where.prod === sha && (!app.android || where.androidProd === sha), 'Cette version est déjà en prod.'),
+          }),
     };
     // Where its button shows (null: nowhere).
     for (const [key, names] of Object.entries(ACTION_STAGES(app))) {
@@ -339,13 +372,17 @@ export function pipeline(app, data) {
  *   each env: null (nothing there) or { sha, short, behind } where behind is the number of
  *   deployable commits of main since that version (0: up to date), or null when older than the
  *   commits read (read: how many deployable ones were read).
- *   actions: { rerun, deployQa, promote }, each null or { sha, short, title, was } (was: the state
- *   of the stage its button takes the place of; rerun also has the run), offered when the pipeline
- *   would show that button:
- *   rerun     the failed jobs of Deliver for the head (its commit stage failed);
- *   deployQa  the head to qa;
- *   promote   the version in qa (on Android when the app has it: the one the testers have) to
- *             prod, only forwards: never older than what prod runs (going back is done in GitHub).
+ *   actions: { rerun, deployQa, promote } (and deployQaAndroid, promoteAndroid when Android is
+ *   optional), each null or { sha, short, title, was } (was: the state of the stage its button
+ *   takes the place of; rerun also has the run), offered when the pipeline would show that button:
+ *   rerun            the failed jobs of Deliver for the head (its commit stage failed);
+ *   deployQa         the head to qa (web alone when Android is optional);
+ *   deployQaAndroid  the head to qa, web and Android;
+ *   promote          the version in qa (on Android when the app has it and Android is not
+ *                    optional: the one the testers have; else the web one) to prod;
+ *   promoteAndroid   the version the testers have to prod, web and Android.
+ *   Promotions only go forwards: never older than what prod runs, web or Android, where they
+ *   deploy (going back is done in GitHub).
  */
 export function summary(app, data, result = pipeline(app, data)) {
   const recent = data.commits.slice(0, data.recent ?? data.commits.length);
@@ -370,16 +407,21 @@ export function summary(app, data, result = pipeline(app, data)) {
     if (!a?.enabled || !a.slot) return null;
     return { sha: r.sha, short: r.short, title: r.title, was: r.stages[a.slot].state, ...(a.run ? { run: a.run } : {}) };
   };
-  const candidate = app.android ? result.where.androidQa : result.where.qa;
   // Not older than a version in prod (one older than the commits read is older than it).
-  const forwards =
-    candidate &&
-    index(candidate) >= 0 &&
-    [result.where.prod, app.android ? result.where.androidProd : null].every((p) => !p || index(p) < 0 || index(candidate) <= index(p));
+  const forwards = (candidate, prods) =>
+    candidate && index(candidate) >= 0 && prods.every((p) => !p || index(p) < 0 || index(candidate) <= index(p));
+  const { qa, androidQa, prod, androidProd } = result.where;
+  const promoteFrom = (key, candidate, prods) => (forwards(candidate, prods) ? offer(key, candidate) : null);
   const actions = {
     rerun: offer('rerun', head?.sha),
     deployQa: offer('deployQa', head?.sha),
-    promote: forwards ? offer('promote', candidate) : null,
+    ...(androidOptional(app)
+      ? {
+          deployQaAndroid: offer('deployQaAndroid', head?.sha),
+          promote: promoteFrom('promote', qa, [prod]),
+          promoteAndroid: promoteFrom('promoteAndroid', androidQa, [prod, androidProd]),
+        }
+      : { promote: app.android ? promoteFrom('promote', androidQa, [prod, androidProd]) : promoteFrom('promote', qa, [prod]) }),
   };
   return { head, envs, actions, read: isVersion.filter(Boolean).length, busy: result.busy };
 }

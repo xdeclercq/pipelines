@@ -489,3 +489,86 @@ describe('the buttons', () => {
     assert.equal(b.actions.deployQa.slot, null);
   });
 });
+
+describe('Android optional', () => {
+  const OPT = { android: true, androidOptional: true };
+  // A run started without Android: its name ends with "(web only)".
+  const webOnly = (run) => ({ ...run, name: `${run.name} (web only)`, display_title: `${run.display_title} (web only)` });
+  const enabled = (row) => Object.fromEntries(Object.entries(row.actions).map(([k, v]) => [k, v.enabled]));
+  const slots = (row) => Object.fromEntries(Object.entries(row.actions).map(([k, v]) => [k, v.slot]));
+
+  test('one button per stage, the web alone or the web and Android', () => {
+    const p = pipeline(OPT, data());
+    const a = rowOf(p, A);
+    assert.deepEqual(enabled(a), { rerun: false, deployQa: false, deployQaAndroid: true, promote: true, promoteAndroid: false });
+    assert.deepEqual(slots(a), { rerun: null, deployQa: null, deployQaAndroid: 'androidQa', promote: 'prod', promoteAndroid: null });
+    assert.match(a.actions.deployQa.reason, /déjà en qa web/);
+    assert.match(a.actions.promoteAndroid.reason, /jamais été envoyé aux testeurs/);
+    const b = rowOf(p, B);
+    assert.deepEqual(slots(b), { rerun: null, deployQa: null, deployQaAndroid: null, promote: 'prod', promoteAndroid: 'androidProd' });
+    assert.match(b.actions.deployQaAndroid.reason, /déjà en qa sur Android/);
+    const c = rowOf(p, C);
+    assert.match(c.actions.promote.reason, /déjà en prod web/);
+    assert.match(c.actions.promoteAndroid.reason, /déjà en prod sur Android/);
+  });
+
+  test('the web goes to prod without the Android test, then Android can follow', () => {
+    const d = data();
+    d.live = { qa: A, prod: A };
+    d.deployments.prod.unshift(deployment(32, A, 50, ['success']));
+    const a = rowOf(pipeline(OPT, d), A);
+    assert.deepEqual(a.here, ['qa', 'prod']);
+    assert.equal(a.actions.promote.enabled, false);
+    assert.equal(a.actions.deployQaAndroid.slot, 'androidQa');
+    d.deployments['android-qa'].unshift(deployment(23, A, 55, ['success']));
+    assert.equal(rowOf(pipeline(OPT, d), A).actions.promoteAndroid.slot, 'androidProd');
+  });
+
+  test('a run without Android only shows on the web', () => {
+    const running = pipeline(OPT, data({ dispatchRuns: [webOnly(dispatch('Deploy to qa', B, 40, 'in_progress', null))] }));
+    assert.equal(rowOf(running, B).stages.qa.state, 'running');
+    assert.equal(rowOf(running, B).stages.androidQa.state, 'success');
+    assert.equal(rowOf(running, B).actions.deployQa.enabled, false, 'qa is busy');
+
+    const refused = pipeline(OPT, data({ dispatchRuns: [webOnly(dispatch('Promote to prod', A, 40, 'completed', 'failure'))] }));
+    assert.equal(rowOf(refused, A).stages.prod.state, 'failure');
+    assert.equal(rowOf(refused, A).stages.androidProd.state, 'none');
+    assert.equal(rowOf(refused, A).actions.promote.slot, 'prod', 'to try again');
+
+    // With Android, as for the other applications: its failure on Android.
+    const failed = pipeline(OPT, data({ dispatchRuns: [dispatch('Promote to prod', A, 40, 'completed', 'failure')] }));
+    assert.equal(rowOf(failed, A).stages.prod.state, 'none');
+    assert.equal(rowOf(failed, A).stages.androidProd.state, 'failure');
+  });
+
+  test('the overview offers each button under its column', () => {
+    const d = data();
+    d.recent = 3;
+    const o = summary(OPT, d);
+    assert.equal(o.actions.deployQa, null, 'main already in qa web');
+    assert.equal(o.actions.deployQaAndroid.sha, A);
+    assert.equal(o.actions.promote.sha, A, 'the web version in qa, never tested on Android');
+    assert.equal(o.actions.promoteAndroid.sha, B, 'the version the testers have');
+  });
+
+  test('the overview never promotes Android behind the web in prod', () => {
+    const d = data();
+    d.recent = 3;
+    // A in prod web alone; the testers still have B.
+    d.live = { qa: A, prod: A };
+    d.deployments.prod.unshift(deployment(32, A, 50, ['success']));
+    const p = pipeline(OPT, d);
+    assert.equal(rowOf(p, B).actions.promoteAndroid.enabled, true, 'the pipeline allows it');
+    const o = summary(OPT, d, p);
+    assert.equal(o.actions.promoteAndroid, null, 'it would put the web back to B');
+    assert.equal(o.actions.promote, null, 'already in prod');
+  });
+
+  test('the other applications keep one button for web and Android', () => {
+    const d = data();
+    d.recent = 3;
+    assert.deepEqual(Object.keys(rowOf(pipeline(APP, d), A).actions), ['rerun', 'deployQa', 'promote']);
+    assert.deepEqual(Object.keys(summary(APP, d).actions), ['rerun', 'deployQa', 'promote']);
+    assert.equal(summary(APP, d).actions.promote.sha, B, 'the version the testers have, web and Android');
+  });
+});

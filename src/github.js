@@ -46,10 +46,10 @@ export class GitHub {
     return this.request('GET', path);
   }
 
-  // Starts a workflow of main with the input sha. GitHub answers 204 without the run: the next
-  // refresh shows it.
-  dispatch(repo, file, sha) {
-    return this.request('POST', `/repos/${repo}/actions/workflows/${file}/dispatches`, { ref: 'main', inputs: { sha } });
+  // Starts a workflow of main with the input sha, and the other inputs given (strings, as
+  // `gh workflow run -f` sends them). GitHub answers 204 without the run: the next refresh shows it.
+  dispatch(repo, file, sha, inputs = {}) {
+    return this.request('POST', `/repos/${repo}/actions/workflows/${file}/dispatches`, { ref: 'main', inputs: { sha, ...inputs } });
   }
 
   // Runs again the failed (and cancelled) jobs of a finished run, and the jobs that need them.

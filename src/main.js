@@ -1,6 +1,6 @@
 // Entry point: the token, the menu, the refresh loop and the buttons.
 
-import { APPS, keyOf, WORKFLOWS } from './config.js';
+import { APPS, keyOf, WORKFLOWS, ACTIONS, androidOptional } from './config.js';
 import { GitHub, ApiError } from './github.js';
 import { loadApp, newCache } from './load.js';
 import { pipeline, summary } from './model.js';
@@ -187,13 +187,19 @@ $('apps').addEventListener('click', async (e) => {
   if (!button || !gh) return;
   // Already started: no second click while it launches.
   if (button.getAttribute('aria-disabled') === 'true') return;
-  const { action, repo, sha, app, run } = button.dataset;
-  if (!confirm(confirmText(action, app, sha))) return;
+  const { action, repo, sha, run } = button.dataset;
+  const app = APPS.find((a) => a.repo === repo);
+  if (!app || !confirm(confirmText(action, app, sha))) return;
   button.setAttribute('aria-disabled', 'true');
   try {
     if (action === 'rerun') await gh.rerunFailed(repo, run);
-    else await gh.dispatch(repo, WORKFLOWS[action].file, sha);
-    say(startedText(action, sha));
+    else {
+      // The input android only for the applications whose workflows take it (GitHub refuses an
+      // unknown input).
+      const { workflow, android } = ACTIONS[action];
+      await gh.dispatch(repo, WORKFLOWS[workflow].file, sha, androidOptional(app) ? { android: String(android) } : {});
+    }
+    say(startedText(action, app, sha));
     setTimeout(() => refresh(), 5_000);
   } catch (err) {
     say(err instanceof ApiError && err.status === 403

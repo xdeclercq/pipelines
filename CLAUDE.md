@@ -11,7 +11,9 @@ in English.
 - What the page enables must match what the workflows of the applications check (the stage rules
   in `pipeline()`), and the names it reads (workflow files, run names `… <sha> …`, environments
   `qa`, `prod`, `android-qa`, `android-prod`, job names `test`, `build`, `deploy-qa / …`) must
-  match those workflows.
+  match those workflows. Where `androidOptional` is set, the page sends the input `android` and
+  reads ` (web only)` at the end of a run's name: the app's deploy-qa and promote must take and
+  write them.
 
 Check before pushing: `npm test`, then look at the page (`python3 -m http.server`).
 Finished work goes straight into `main` (fast-forward, no merge commit); GitHub Pages serves it.

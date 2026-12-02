@@ -1,5 +1,7 @@
 // The applications, in this order (menu, overview). Each repository has the same workflows (see the
 // README); qa and prod are the addresses of its servers (the app lines of its fly.*.toml).
+// androidOptional: its workflows Deploy to qa and Promote to prod take the input android, so the
+// web can go without the APKs (one button per stage); without it, both always go together.
 export const APPS = [
   {
     name: 'Tabula',
@@ -7,6 +9,7 @@ export const APPS = [
     qa: 'https://tabula-qa.fly.dev',
     prod: 'https://tabula-prod.fly.dev',
     android: true,
+    androidOptional: true,
   },
   {
     name: 'Outsmart',
@@ -14,6 +17,7 @@ export const APPS = [
     qa: 'https://outsmart-qa.fly.dev',
     prod: 'https://outsmart-prod.fly.dev',
     android: true,
+    androidOptional: true,
   },
   {
     name: 'Ticket Scanner',
@@ -32,6 +36,22 @@ export const WORKFLOWS = {
   deployQa: { file: 'deploy-qa.yml', name: 'Deploy to qa' }, // web, then the APKs
   promote: { file: 'promote.yml', name: 'Promote to prod' },
 };
+
+// Whether an application's Android part can be left out (see androidOptional above).
+export const androidOptional = (app) => Boolean(app.android && app.androidOptional);
+
+// What each button starts: its workflow and, for an application whose Android part is optional,
+// the input android (other applications get only the sha: web and Android together).
+export const ACTIONS = {
+  deployQa: { workflow: 'deployQa', android: false },
+  deployQaAndroid: { workflow: 'deployQa', android: true },
+  promote: { workflow: 'promote', android: false },
+  promoteAndroid: { workflow: 'promote', android: true },
+};
+
+// The end of the name of a run started without Android (its run-name): the runs list does not
+// give their inputs.
+export const WEB_ONLY = '(web only)';
 
 // GitHub deployment environments written by the workflows.
 export const ENVIRONMENTS = ['qa', 'android-qa', 'prod', 'android-prod'];

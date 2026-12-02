@@ -11,7 +11,9 @@ runs in QA and in prod (web 🌐, Android 📱), with ✓ when it is the newest 
 `main`, else how many deployable versions it is behind (−3), and the buttons that move it on:
 **▶ QA** under QA for that newest version, **▶ Prod** under Prod for the version in QA (the one the testers have on
 Android), each where the application's pipeline would show it, and ▶ Prod only forwards (never a
-version older than prod's). A commit that changes the docs alone (Markdown, `docs/`) is not a
+version older than prod's). Where Android is optional (Tabula, Outsmart), a ▶ under each column
+instead: under QA 🌐 and Prod 🌐 the web alone, under QA 📱 and Prod 📱 the web and Android (Prod 🌐
+for the web version in QA, Prod 📱 for the one the testers have). A commit that changes the docs alone (Markdown, `docs/`) is not a
 deployable version: Deliver does not run for it (its `paths-ignore`), so it has no image to deploy.
 The choice is kept, and in the address (`#tabula`).
 
@@ -21,6 +23,14 @@ The choice is kept, and in the address (`#tabula`).
 | qa web | right after (Deliver), at each push | that image deployed to qa, its commit checked, acceptance tests run on it |
 | qa web + Android | **▶ QA** | the web as above (skipped if qa already runs that version, accepted), then the qa and prod APKs built together; the qa one sent to the Firebase group `qa` |
 | Prod web + Android | **▶ Prod** | the same image in prod; the prod APK built with the tested one sent to the group `family` |
+
+**Android optional** (Tabula and Outsmart, `androidOptional` in `src/config.js`): each stage after
+the commit has its own button. ▶ under QA 🌐 or Prod 🌐 starts *Deploy to qa* or *Promote to prod*
+with the input `android` off: the web alone, no APK built, and Prod 🌐 does not require the version
+to have been tested on Android. ▶ under QA 📱 or Prod 📱 starts them with Android: the web too,
+skipped where that environment already runs the version, then the APKs. So a version can reach
+prod on the web alone, and its Android part follow later, or never. Ticket Scanner's workflows do
+not take that input: its ▶ QA and ▶ Prod always do both.
 
 A button is enabled only for the versions that passed the previous stages, and each workflow
 checks it again on its side. A button only shows where it can be used, in place of the stage it
@@ -77,8 +87,10 @@ All from the GitHub API, plus one address per environment:
 - the commits of `main`, the runs of Deliver and their jobs (commit stage, deploy to qa);
 - the GitHub deployments that the workflows record in the environments `qa`, `prod`,
   `android-qa` and `android-prod` (Android ones carry the APK's version code);
-- the runs started by hand, named after the sha they work on (`Test <sha> on Android`…), which
-  show a stage as running before its deployment exists, or failed when the workflow refused;
+- the runs started by hand, named after the sha they work on (`Deploy <sha> to qa`,
+  `Promote <sha> to prod`, with ` (web only)` at the end when started without Android: the runs
+  list does not give their inputs), which show a stage as running before its deployment exists,
+  or failed when the workflow refused;
 - the jobs of the run that made a deployment (its statuses link to it), for the duration of the
   stage: an Android deployment is only recorded when the APK is sent, so its own dates would
   leave out the build of the APKs (most of the time);
@@ -104,4 +116,6 @@ python3 -m http.server 8000                # then http://localhost:8000
 
 To add an application: an entry in `src/config.js` and its two addresses in the
 Content-Security-Policy of `index.html`; its repository needs the same workflows (Deliver,
-deploy-qa, android-qa, promote, recording their deployments).
+deploy-qa, android-qa, promote, recording their deployments). `androidOptional: true` only once
+its deploy-qa and promote take the boolean input `android` and name a run without it
+`… (web only)`: GitHub refuses an input a workflow does not declare.

@@ -3,7 +3,7 @@
 // the stage it starts. Text from GitHub (commit messages)
 // only ever goes through textContent.
 
-import { WORKFLOWS, keyOf } from './config.js';
+import { WORKFLOWS, ACTIONS as STARTS, keyOf, androidOptional } from './config.js';
 import { shortDuration, longDuration, elapsed, age } from './format.js';
 
 const STATE = {
@@ -24,13 +24,19 @@ const COLUMNS = [
   ['androidProd', 'Prod 📱', 'Prod Android (APK publié)'],
 ];
 
-// Each button shows in place of a stage it starts (its slot, see pipeline() in model.js).
+// Each button shows in place of a stage it starts (its slot, see pipeline() in model.js). When
+// Android is optional, one per stage: the column says 🌐 or 📱, the name says what goes.
 const ACTIONS = [
   ['rerun', '↻\uFE0E Relancer', 'Relancer les jobs en échec de Deliver'],
   // U+FE0E: the triangle as text, not as an emoji (iOS).
   ['deployQa', '▶\uFE0E QA', 'Déployer en QA'],
+  ['deployQaAndroid', '▶\uFE0E QA', 'Déployer en QA, web et Android'],
   ['promote', '▶\uFE0E Prod', 'Mettre en prod'],
+  ['promoteAndroid', '▶\uFE0E Prod', 'Mettre en prod, web et Android'],
 ];
+const WEB_ALONE = { deployQa: 'Déployer en QA, web seul', promote: 'Mettre en prod, web seul' };
+const actionsOf = (app) =>
+  ACTIONS.map(([key, label, name]) => [key, label, (androidOptional(app) && WEB_ALONE[key]) || name]);
 
 export function h(tag, attrs = {}, ...children) {
   const el = document.createElement(tag);
@@ -92,12 +98,11 @@ function button(app, sha, key, label, name, state, extra = {}) {
     'button',
     {
       type: 'button',
-      class: `go was-${state}${extra.class ? ` ${extra.class}` : ''}`, // a failure frames it in red
+      class: `go was-${state}${androidOptional(app) ? ' split' : ''}${extra.class ? ` ${extra.class}` : ''}`, // a failure frames it in red
       title: `${name}${was}`,
       'aria-label': `${name}${was}`,
       'data-action': key,
       'data-repo': app.repo,
-      'data-app': app.name,
       'data-sha': sha,
       'data-run': extra.run ?? null, // rerun: the run of Deliver
     },
@@ -108,7 +113,7 @@ function button(app, sha, key, label, name, state, extra = {}) {
 
 function row(app, r, now) {
   const slots = {};
-  for (const [key, label, name] of ACTIONS) if (r.actions[key].slot) slots[r.actions[key].slot] = [key, label, name];
+  for (const [key, label, name] of actionsOf(app)) if (r.actions[key]?.slot) slots[r.actions[key].slot] = [key, label, name];
   return h(
     'div',
     { class: `row${r.here.length ? ' here' : ''}` },
@@ -156,24 +161,28 @@ export function appSection(app, result, error, now = Date.now()) {
   );
 }
 
+// What goes, when Android is optional: ", web seul" or ", web et Android"; else nothing.
+const scope = (action, app) => (androidOptional(app) && STARTS[action] ? (STARTS[action].android ? ', web et Android' : ', web seul') : '');
+
 // The question asked before starting a workflow: which application and which version.
-export function confirmText(action, appName, sha) {
-  const what = `${appName} ${sha.slice(0, 7)}`;
-  return {
-    rerun: `Relancer les jobs en échec de Deliver pour ${what} ?`,
-    deployQa: `Déployer ${what} en QA ?`,
-    promote: `Mettre ${what} en prod ?`,
-  }[action];
+export function confirmText(action, app, sha) {
+  const what = `${app.name} ${sha.slice(0, 7)}`;
+  if (action === 'rerun') return `Relancer les jobs en échec de Deliver pour ${what} ?`;
+  const where = STARTS[action].workflow === 'deployQa' ? 'en QA' : 'en prod';
+  return `${where === 'en QA' ? 'Déployer' : 'Mettre'} ${what} ${where}${scope(action, app)} ?`;
 }
 
 // What a button starts, as said once it is started.
-export const startedText = (action, sha) =>
-  action === 'rerun' ? `Deliver relancé pour ${sha.slice(0, 7)}.` : `« ${WORKFLOWS[action].name} » lancé pour ${sha.slice(0, 7)}.`;
+export const startedText = (action, app, sha) =>
+  action === 'rerun'
+    ? `Deliver relancé pour ${sha.slice(0, 7)}.`
+    : `« ${WORKFLOWS[STARTS[action].workflow].name} » lancé pour ${sha.slice(0, 7)}${scope(action, app)}.`;
 
 // The overview: per application, the version each environment runs and whether it is the newest
 // deployable version of main (✓) or how many deployable versions behind (−3), and under it the
 // buttons that move it on: ▶ QA (that newest version) under QA, or ↻ Relancer when its commit
-// stage failed, ▶ Prod (the version in QA) under Prod. The name opens the application's pipeline. Only the applications the token reaches are
+// stage failed, ▶ Prod (the version in QA) under Prod; when Android is optional, a ▶ under each
+// column (🌐: the web alone, 📱: web and Android). The name opens the application's pipeline. Only the applications the token reaches are
 // given.
 function versionCell(name, env, read) {
   if (!env) return h('span', { class: 'version none', title: `${name} : rien`, 'aria-label': `${name} : rien` }, '—');
@@ -224,10 +233,12 @@ export function overview(states) {
 }
 
 function overviewButtons(app, actions) {
-  return ACTIONS.map(([key, label, name]) => {
+  return actionsOf(app).map(([key, label, name]) => {
     const v = actions[key];
     if (!v) return null;
-    return button(app, v.sha, key, label, `${name} ${v.short} : ${v.title}`, v.was, {
+    // One per column when Android is optional: the legend above says where, the triangle is enough.
+    const short = androidOptional(app) && key !== 'rerun' ? '▶\uFE0E' : label;
+    return button(app, v.sha, key, short, `${name} ${v.short} : ${v.title}`, v.was, {
       class: `ogo ${key}`,
       run: v.run,
       children: h('span', { class: 'vsha' }, v.short),

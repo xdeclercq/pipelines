@@ -106,5 +106,11 @@ footer p { margin: .4rem 0; }
 .ogo { display: inline-flex; align-items: baseline; gap: .35rem; }
 .ogo.deployQa, .ogo.rerun { grid-column: 2 / 4; }
 .ogo.promote { grid-column: 4 / 6; }
+/* Android optional: one button per column, narrow enough for a phone: ▶ above the version. */
+.ogo.split { flex-direction: column; align-items: center; gap: 0; padding: .15rem .3rem; line-height: 1.2; }
+.ogo.split.deployQa { grid-column: 2; }
+.ogo.split.deployQaAndroid { grid-column: 3; }
+.ogo.split.promote { grid-column: 4; }
+.ogo.split.promoteAndroid { grid-column: 5; }
 .ogo .vsha { font-weight: normal; }
 .cell.mini .icon { --icon: .7rem; border-width: 2px; }
